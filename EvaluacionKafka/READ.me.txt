@@ -1,0 +1,74 @@
+Evaluación Final Práctica N.º 4 — Forma B
+
+Estudiante: Luciano Esterio
+Asignatura: Big Data — INACAP
+Usuario GitHub: LucianoBenjamin
+
+Objetivo
+
+Capturar periódicamente los datos de las estaciones Bicing de Barcelona con la API Citybikes, publicar un mensaje JSON por estación en Apache Kafka y procesar los eventos con Spark Structured Streaming. Generar un corte analítico de abastecimiento para visualizarlo en Google Sheets y Looker Studio.
+
+Fuente: https://api.citybik.es/gbfs/2/bicing/station_status.json
+
+Entorno y ejecución
+
+Desde la carpeta Evaluacion_Kafka_B, en la instancia Ubuntu del laboratorio, iniciar los contenedores existentes:
+
+docker start namenode datanode spark-master spark-worker zookeeper kafka
+
+Crear o verificar el tópico (tres particiones, replicación 1):
+
+docker exec kafka bash -lc 'kafka-topics --bootstrap-server localhost:9092 --create --if-not-exists --topic bicing_abastecimiento_LucianoBenjamin --partitions 3 --replication-factor 1'
+docker exec kafka bash -lc 'kafka-topics --bootstrap-server localhost:9092 --describe --topic bicing_abastecimiento_LucianoBenjamin'
+
+Se requiere Python con requests y kafka-python. Para reproducir la ejecución se puede activar el entorno virtual utilizado en el laboratorio o crear uno fuera del repositorio e instalar las dependencias con python -m pip install requests kafka-python.
+
+Terminal 1 — productor
+
+source /root/kafka_usgs/.venv/bin/activate
+KAFKA_BOOTSTRAP_HOST=172.27.1.16:9092 python productor_citybikes.py
+
+La dirección corresponde al broker del laboratorio; debe ajustarse si cambia la red Docker. El productor consulta la fuente cada 30 segundos y utiliza station_id como clave de cada mensaje.
+
+Terminal 2 — Spark Structured Streaming
+
+docker cp procesamiento_spark.py spark-master:/tmp/procesamiento_spark.py
+docker exec -it spark-master bash -lc 'export PYSPARK_PYTHON=python3; export PYSPARK_DRIVER_PYTHON=python3; /spark/bin/spark-submit --master local[1] --packages org.apache.spark:spark-sql-kafka-0-10_2.11:2.4.0 /tmp/procesamiento_spark.py'
+
+Spark interpreta el JSON con un esquema explícito y almacena las observaciones en Parquet. Utiliza un checkpoint propio en /tmp/evaluacion_bicing_LucianoBenjamin/checkpoint dentro del contenedor. Los micro-lotes se registran en la terminal.
+
+Cálculo analítico
+
+Detener el productor con Ctrl+C después de una consulta completa. Permitir que Spark procese los eventos pendientes y detener la consulta streaming con Ctrl+C. Ejecutar:
+
+docker exec -it spark-master bash -lc 'export PYSPARK_PYTHON=python3; export PYSPARK_DRIVER_PYTHON=python3; /spark/bin/spark-submit --master local[1] /tmp/procesamiento_spark.py calcular'
+mkdir -p resultados
+docker exec spark-master bash -lc 'cat /tmp/evaluacion_bicing_LucianoBenjamin/indicadores/part-*.json' > resultados/indicadores.json
+python3 -m json.tool resultados/indicadores.json
+
+Para calcular los indicadores se conserva una sola observación por estación, priorizando el mayor last_reported y utilizando la partición y el offset de Kafka como desempate consistente. El porcentaje se calcula en Spark; Google Sheets y Looker Studio solo visualizan el corte.
+
+Resultados del corte analítico
+
+Fecha: 2026-12-03T19:11:10Z (UTC).
+
+|Indicador                              |Resultado|
+|---------------------------------------|--------:|
+|Observaciones recibidas                |16.957   |
+|Total de estaciones únicas             |547      |
+|Estaciones sin bicicletas              |70       |
+|Estaciones con bicicletas              |477      |
+|Porcentaje de estaciones sin bicicletas|12,8 %   |
+
+Comprobación: 70 + 477 = 547. El porcentaje 70 / 547 × 100, redondeado a dos decimales, es 12,80 %.
+
+Archivo original generado por Spark: resultados/indicadores.json.
+
+Dashboard público
+
+Ver informe Bicing Barcelona — Análisis de abastecimiento
+
+Evidencias
+
+* Kafka: configuración del tópico y publicación de estaciones con particiones y offsets.
+* Spark: micro-lote de Structured Streaming y cálculo analítico del corte publicado.
